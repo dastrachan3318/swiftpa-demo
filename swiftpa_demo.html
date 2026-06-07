@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>SwiftPA — PA Rejection Analyzer</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Georgia,serif;background:#F7F6F2;min-height:100vh}
+textarea{font-family:monospace;font-size:12.5px;line-height:1.7;padding:12px 14px;border:1px solid #E2E0D8;border-radius:8px;background:#FAFAF8;color:#1a1a1a;width:100%;min-height:180px;resize:vertical;outline:none}
+textarea:focus{border-color:#1F3864}
+button{cursor:pointer;font-family:Georgia,serif}
+@keyframes pulse{0%,100%{transform:scale(1);opacity:.15}50%{transform:scale(1.4);opacity:.3}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes fadeIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@keyframes barGrow{from{width:0}to{width:var(--target)}}
+.progress-inner{transition:width 0.7s cubic-bezier(.4,0,.2,1)}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const { useState, useRef, useEffect } = React;
+const BRAND = {navy:"#1F3864",navyLight:"#263f6e",green:"#4A7C59",greenLight:"#5A9A6E",cream:"#F7F6F2",border:"#E2E0D8",muted:"#6B7280"};
+
+const SAMPLE_PA = `PRIOR AUTHORIZATION DENIAL NOTICE
+Payer: Caremark PBM
+Member ID: CVS-8842901-A
+Patient: Margaret Chen | DOB: 09/14/1968
+Drug: Semaglutide 1mg (Ozempic)
+Prescriber: Dr. James Harlow, MD | NPI: 1234567890
+Prescriber Fax: (404) 555-0183
+Diagnosis Code Submitted: Z68.41 — Body mass index 40.0-44.9, adult
+Denial Code: AUTH-DENIED-75
+Denial Reason: Diagnosis code does not meet medical necessity criteria for requested medication per Caremark formulary policy CV-GLP1-2024.
+Quantity: 4 pens / 28 days
+Submit Date: 06/04/2026`;
+
+const AI_DIAGNOSIS = {
+  rejectedCode: "Z68.41",
+  rejectedReason: "Caremark's CV-GLP1-2024 policy requires a primary metabolic diagnosis — Type 2 diabetes or obesity with documented comorbidity — to establish medical necessity. A standalone BMI classification code does not satisfy this requirement.",
+  correctedPrimary: "E11.65",
+  correctedPrimaryDesc: "Type 2 diabetes mellitus with hyperglycemia",
+  correctedSecondary: "E66.01",
+  correctedSecondaryDesc: "Morbid (severe) obesity due to excess calories",
+  clinicalRationale: "Correcting to E11.65 as the primary diagnosis directly satisfies Caremark policy CV-GLP1-2024, which requires documented Type 2 diabetes or a qualifying metabolic condition for semaglutide approval. Adding E66.01 as a secondary code further substantiates clinical necessity and aligns the submission with GLP-1 formulary criteria."
+};
+
+const AI_OUTREACH = {
+  subject: "URGENT: PA Correction Required — Margaret Chen / Semaglutide (Ozempic)",
+  body: `Dear Dr. Harlow,
+
+We are writing regarding a prior authorization denial for your patient Margaret Chen (DOB: 09/14/1968) for Semaglutide 1mg (Ozempic). Caremark denied the submission under AUTH-DENIED-75, citing that diagnosis code Z68.41 does not satisfy GLP-1 medical necessity policy CV-GLP1-2024.
+
+To resubmit successfully, we require chart documentation supporting a primary diagnosis of E11.65 (Type 2 diabetes mellitus with hyperglycemia) or E66.01 (Morbid obesity) with a qualifying metabolic comorbidity. Could you please fax updated progress notes or a brief letter of medical necessity at your earliest convenience?
+
+Ms. Chen is awaiting her medication and we are prepared to resubmit the corrected PA within 24 hours of receiving your documentation. Thank you sincerely.
+
+SwiftPA Coordination Team
+on behalf of Magnolia Family Pharmacy`
+};
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function Logo({size=30}) {
+  return React.createElement('div', {style:{display:'flex',alignItems:'center',gap:10}},
+    React.createElement('svg', {width:size, height:size, viewBox:'0 0 100 100', xmlns:'http://www.w3.org/2000/svg'},
+      React.createElement('rect', {width:100, height:100, rx:14, fill:'#4A7C59'}),
+      React.createElement('rect', {x:8,  y:8,  width:38, height:38, rx:5, fill:'#4A7C59'}),
+      React.createElement('rect', {x:54, y:8,  width:38, height:38, rx:5, fill:'#4A7C59'}),
+      React.createElement('rect', {x:8,  y:54, width:38, height:38, rx:5, fill:'#4A7C59'}),
+      React.createElement('rect', {x:54, y:54, width:38, height:38, rx:5, fill:'#4A7C59'}),
+      React.createElement('rect', {x:8,  y:40, width:84, height:20, rx:3, fill:'white'}),
+      React.createElement('rect', {x:40, y:8,  width:20, height:84, rx:3, fill:'white'})
+    ),
+    React.createElement('span', {style:{
+      fontSize: Math.round(size*0.72), fontWeight:700, color:'#fff',
+      letterSpacing:'-0.03em', fontFamily:'Georgia,serif', lineHeight:1
+    }}, 'SwiftPA')
+  );
+}
+
+function Badge({children, bg, color}) {
+  return React.createElement('span', {style:{background:bg,color,fontSize:11,fontWeight:700,padding:'3px 9px',borderRadius:99,letterSpacing:'0.04em',textTransform:'uppercase'}}, children);
+}
+function Card({children, style={}}) {
+  return React.createElement('div', {style:{background:'#fff',border:'1px solid #E2E0D8',borderRadius:12,padding:'20px 24px',...style}}, children);
+}
+function Lbl({children}) {
+  return React.createElement('p', {style:{fontSize:11,fontWeight:700,letterSpacing:'0.08em',textTransform:'uppercase',color:BRAND.muted,margin:'0 0 10px'}}, children);
+}
+function NavBar({showSub=false}) {
+  return React.createElement('div', {},
+    React.createElement('div', {style:{background:BRAND.navy,padding:'0 32px'}},
+      React.createElement('div', {style:{maxWidth:860,margin:'0 auto',display:'flex',alignItems:'center',justifyContent:'space-between',height:64}},
+        React.createElement(Logo, {size:32}),
+        React.createElement('div', {style:{display:'flex',alignItems:'center',gap:12}},
+          React.createElement('span', {style:{color:'rgba(255,255,255,0.45)',fontSize:13}}, 'Magnolia Family Pharmacy'),
+          React.createElement(Badge, {bg:BRAND.green, color:'#fff'}, 'Professional')
+        )
+      )
+    ),
+    showSub && React.createElement('div', {style:{background:BRAND.navyLight,borderBottom:'1px solid rgba(255,255,255,0.08)'}},
+      React.createElement('div', {style:{maxWidth:860,margin:'0 auto',display:'flex',gap:2,padding:'0 32px'}},
+        ...[['PA Analyzer','ti-scan',true],['Dashboard','ti-layout-dashboard',false],['Prescribers','ti-address-book',false],['Patients','ti-bell',false]].map(([label,icon,active])=>
+          React.createElement('div', {key:label, style:{padding:'10px 16px',fontSize:13,color:active?'#fff':'rgba(255,255,255,0.4)',borderBottom:active?`2px solid ${BRAND.green}`:'2px solid transparent',display:'flex',alignItems:'center',gap:6}},
+            React.createElement('i',{className:`ti ${icon}`,style:{fontSize:14}}), label
+          )
+        )
+      )
+    )
+  );
+}
+
+function App() {
+  const [step, setStep] = useState('input');
+  const [paste, setPaste] = useState('');
+  const [log, setLog] = useState([]);
+  const [diag, setDiag] = useState(null);
+  const [outreach, setOutreach] = useState(null);
+  const [pct, setPct] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const timerRef = useRef(null);
+  const startRef = useRef(null);
+
+  const run = async () => {
+    if(!paste.trim()) return;
+    setStep('analyzing'); setLog([]);
+    startRef.current = Date.now();
+    timerRef.current = setInterval(() => setElapsed(((Date.now()-startRef.current)/1000).toFixed(1)), 80);
+
+    const items = [
+      {icon:'ti-file-search',   text:'Parsing PA denial document…'},
+      {icon:'ti-database',      text:'Loading Caremark GLP-1 formulary rules (CV-GLP1-2024)…'},
+      {icon:'ti-stethoscope',   text:'Cross-referencing ICD-10 code Z68.41 against payer policy…'},
+      {icon:'ti-alert-triangle',text:'Diagnosis mismatch detected — identifying correct code…'},
+      {icon:'ti-robot',         text:'Drafting prescriber outreach message…'},
+      {icon:'ti-chart-line',    text:'Calculating approval probability…'},
+    ];
+
+    for(let i=0;i<items.length;i++){
+      await sleep(600);
+      setLog(p=>[...p,items[i]]);
+    }
+
+    await sleep(400);
+    clearInterval(timerRef.current);
+    setElapsed(((Date.now()-startRef.current)/1000).toFixed(1));
+    setDiag(AI_DIAGNOSIS);
+    setOutreach(AI_OUTREACH);
+    setStep('result');
+    let p=0;
+    const pid = setInterval(()=>{p+=2; setPct(Math.min(p,91)); if(p>=91) clearInterval(pid);}, 25);
+  };
+
+  const reset = () => {
+    setStep('input'); setPaste(''); setLog([]); setDiag(null); setOutreach(null); setPct(0); setElapsed(0);
+    clearInterval(timerRef.current);
+  };
+
+  // ── INPUT ──────────────────────────────────────────────────────────────
+  if(step==='input') return React.createElement('div', {style:{paddingBottom:60}},
+    React.createElement(NavBar, {showSub:true}),
+    React.createElement('div', {style:{maxWidth:860,margin:'0 auto',padding:'32px 32px 0'}},
+      React.createElement('h1', {style:{fontSize:24,fontWeight:700,color:BRAND.navy,margin:'0 0 6px',letterSpacing:'-0.03em'}}, 'PA Rejection Analyzer'),
+      React.createElement('p', {style:{color:BRAND.muted,fontSize:14,margin:'0 0 24px'}}, 'Paste a rejection notice. SwiftPA identifies the problem, corrects the code, and drafts prescriber outreach — in seconds.'),
+      React.createElement('div', {style:{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:14,marginBottom:24}},
+        ...[['47 min','Avg. Manual PA Time','ti-clock','#DC2626'],['< 10 sec','SwiftPA Analysis','ti-bolt',BRAND.green],['$4.12','GLP-1 Net Revenue','ti-currency-dollar',BRAND.navy]].map(([val,lbl,icon,color])=>
+          React.createElement(Card,{key:lbl,style:{textAlign:'center',padding:'16px'}},
+            React.createElement('i',{className:`ti ${icon}`,style:{fontSize:22,color,display:'block',marginBottom:6}}),
+            React.createElement('div',{style:{fontSize:22,fontWeight:700,color:BRAND.navy,letterSpacing:'-0.03em'}},val),
+            React.createElement('div',{style:{fontSize:12,color:BRAND.muted,marginTop:2}},lbl)
+          )
+        )
+      ),
+      React.createElement(Card,{},
+        React.createElement('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}},
+          React.createElement(Lbl,{},'Paste PA Rejection Notice'),
+          React.createElement('button',{
+            onClick:()=>setPaste(SAMPLE_PA),
+            style:{fontSize:12,color:BRAND.green,background:'transparent',border:`1px solid ${BRAND.green}`,borderRadius:6,padding:'4px 12px',fontFamily:'Georgia,serif'}
+          },'Load Sample Rejection')
+        ),
+        React.createElement('textarea',{value:paste,onChange:e=>setPaste(e.target.value),placeholder:'Paste rejection notice — denial code, diagnosis, member info, prescriber fax…'}),
+        React.createElement('div',{style:{marginTop:14,display:'flex',justifyContent:'flex-end'}},
+          React.createElement('button',{
+            onClick:run, disabled:!paste.trim(),
+            style:{background:paste.trim()?BRAND.navy:'#bbb',color:'#fff',border:'none',borderRadius:8,padding:'11px 28px',fontSize:14,fontWeight:600,fontFamily:'Georgia,serif',display:'flex',alignItems:'center',gap:8,transition:'background 0.2s'}
+          }, React.createElement('i',{className:'ti ti-sparkles',style:{fontSize:16}}),'Analyze with SwiftPA')
+        )
+      )
+    )
+  );
+
+  // ── ANALYZING ──────────────────────────────────────────────────────────
+  if(step==='analyzing') return React.createElement('div', {style:{paddingBottom:60}},
+    React.createElement(NavBar,{showSub:false}),
+    React.createElement('div',{style:{maxWidth:860,margin:'0 auto',padding:'32px 32px 0'}},
+      React.createElement('div',{style:{textAlign:'center',padding:'40px 0 28px'}},
+        React.createElement('div',{style:{position:'relative',display:'inline-flex',alignItems:'center',justifyContent:'center',marginBottom:16}},
+          React.createElement('div',{style:{position:'absolute',width:52,height:52,borderRadius:'50%',background:BRAND.navy,opacity:.15,animation:'pulse 1.4s ease-in-out infinite'}}),
+          React.createElement('i',{className:'ti ti-brain',style:{fontSize:28,color:BRAND.navy,position:'relative',zIndex:1}})
+        ),
+        React.createElement('h2',{style:{fontSize:22,fontWeight:700,color:BRAND.navy,margin:'0 0 6px',letterSpacing:'-0.02em'}},'SwiftPA is analyzing…'),
+        React.createElement('p',{style:{color:BRAND.muted,fontSize:14}},'Elapsed: ',React.createElement('strong',{style:{color:BRAND.navy}},elapsed,'s'))
+      ),
+      React.createElement(Card,{},
+        React.createElement('div',{style:{display:'flex',flexDirection:'column',gap:14}},
+          ...log.map((item,i)=>React.createElement('div',{key:i,style:{display:'flex',alignItems:'center',gap:12,animation:'fadeIn 0.35s ease'}},
+            React.createElement('i',{className:`ti ${item.icon}`,style:{fontSize:16,color:BRAND.green,flexShrink:0}}),
+            React.createElement('span',{style:{fontSize:13.5,color:'#2d2d2d'}},item.text),
+            React.createElement('i',{className:'ti ti-check',style:{fontSize:14,color:BRAND.green,marginLeft:'auto'}})
+          )),
+          log.length < 6 && React.createElement('div',{style:{display:'flex',alignItems:'center',gap:10,color:BRAND.muted,fontSize:13}},
+            React.createElement('div',{style:{width:16,height:16,borderRadius:'50%',border:`2px solid ${BRAND.navy}`,borderTopColor:'transparent',animation:'spin 0.7s linear infinite'}}),
+            'Processing…'
+          )
+        )
+      )
+    )
+  );
+
+  // ── RESULT ─────────────────────────────────────────────────────────────
+  if(step==='result' && diag) return React.createElement('div', {style:{paddingBottom:60}},
+    React.createElement(NavBar,{showSub:false}),
+    React.createElement('div',{style:{maxWidth:860,margin:'0 auto',padding:'28px 32px 0'}},
+
+      // Magic moment banner
+      React.createElement('div',{style:{background:`linear-gradient(135deg,${BRAND.navy} 0%,${BRAND.navyLight} 100%)`,borderRadius:12,padding:'20px 28px',marginBottom:20,display:'flex',alignItems:'center',justifyContent:'space-between'}},
+        React.createElement('div',{},
+          React.createElement('div',{style:{display:'flex',alignItems:'center',gap:8,marginBottom:4}},
+            React.createElement('i',{className:'ti ti-bolt',style:{color:BRAND.greenLight,fontSize:18}}),
+            React.createElement('span',{style:{color:BRAND.greenLight,fontSize:11,fontWeight:700,letterSpacing:'0.07em',textTransform:'uppercase'}},'Analysis Complete')
+          ),
+          React.createElement('h2',{style:{color:'#fff',fontSize:20,margin:0,fontWeight:700}},'Issue identified & correction ready'),
+          React.createElement('p',{style:{color:'rgba(255,255,255,0.55)',fontSize:13,margin:'4px 0 0'}},'What took 47 minutes took ',React.createElement('strong',{style:{color:'#fff'}},elapsed,'s'))
+        ),
+        React.createElement('div',{style:{textAlign:'right'}},
+          React.createElement('div',{style:{fontSize:11,color:'rgba(255,255,255,0.45)',textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:4}},'Predicted Approval'),
+          React.createElement('div',{style:{fontSize:38,fontWeight:800,color:BRAND.greenLight,letterSpacing:'-0.04em'}},pct,'%'),
+          React.createElement('div',{style:{background:'rgba(255,255,255,0.15)',borderRadius:99,height:6,overflow:'hidden',marginTop:4,width:130}},
+            React.createElement('div',{className:'progress-inner',style:{width:`${pct}%`,height:'100%',background:BRAND.greenLight,borderRadius:99}})
+          )
+        )
+      ),
+
+      // Patient + payer
+      React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14,marginBottom:16}},
+        React.createElement(Card,{style:{padding:'16px 20px'}},
+          React.createElement(Lbl,{},'Patient'),
+          React.createElement('div',{style:{fontSize:15,fontWeight:600,color:BRAND.navy}},'Margaret Chen'),
+          React.createElement('div',{style:{fontSize:13,color:BRAND.muted}},'DOB: 09/14/1968 · CVS-8842901-A'),
+          React.createElement('div',{style:{fontSize:13,color:BRAND.muted,marginTop:4}},'Semaglutide 1mg (Ozempic)')
+        ),
+        React.createElement(Card,{style:{padding:'16px 20px'}},
+          React.createElement(Lbl,{},'Payer / PA Info'),
+          React.createElement('div',{style:{fontSize:15,fontWeight:600,color:BRAND.navy}},'Caremark PBM'),
+          React.createElement('div',{style:{fontSize:13,color:BRAND.muted}},'Denial: AUTH-DENIED-75'),
+          React.createElement('div',{style:{fontSize:13,color:'#DC2626',marginTop:4}},'Policy: CV-GLP1-2024')
+        )
+      ),
+
+      // Diagnosis correction
+      React.createElement(Card,{style:{marginBottom:16}},
+        React.createElement('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}},
+          React.createElement(Lbl,{},'Diagnosis Code Correction'),
+          React.createElement(Badge,{bg:'#FEF2F2',color:'#DC2626'},'Root Cause Found')
+        ),
+        React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 40px 1fr',gap:12,alignItems:'center',marginBottom:16}},
+          React.createElement('div',{style:{background:'#FEF2F2',border:'1px solid #FECACA',borderRadius:10,padding:'14px 16px'}},
+            React.createElement('div',{style:{fontSize:10,fontWeight:700,color:'#DC2626',textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:6}},
+              React.createElement('i',{className:'ti ti-x',style:{marginRight:4}}),'Submitted (Rejected)'
+            ),
+            React.createElement('div',{style:{fontSize:20,fontWeight:800,color:'#DC2626',letterSpacing:'-0.02em'}},'Z68.41'),
+            React.createElement('div',{style:{fontSize:12.5,color:'#7F1D1D',marginTop:4}},'BMI 40.0–44.9, adult')
+          ),
+          React.createElement('div',{style:{textAlign:'center',color:BRAND.muted,fontSize:22}},'→'),
+          React.createElement('div',{style:{background:'#F0FDF4',border:'1px solid #86EFAC',borderRadius:10,padding:'14px 16px'}},
+            React.createElement('div',{style:{fontSize:10,fontWeight:700,color:'#15803D',textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:6}},
+              React.createElement('i',{className:'ti ti-check',style:{marginRight:4}}),'Corrected (Approved)'
+            ),
+            React.createElement('div',{style:{fontSize:16,fontWeight:800,color:'#15803D'}},diag.correctedPrimary,' ',React.createElement('span',{style:{fontSize:12,fontWeight:400}},'primary')),
+            React.createElement('div',{style:{fontSize:12.5,color:'#14532D',marginTop:2}},diag.correctedPrimaryDesc),
+            React.createElement('div',{style:{fontSize:14,fontWeight:700,color:'#166534',marginTop:6}},diag.correctedSecondary,' ',React.createElement('span',{style:{fontSize:12,fontWeight:400}},'secondary')),
+            React.createElement('div',{style:{fontSize:12.5,color:'#14532D',marginTop:2}},diag.correctedSecondaryDesc)
+          )
+        ),
+        React.createElement('div',{style:{background:'#F8F7F3',borderRadius:8,padding:'12px 14px',borderLeft:`3px solid ${BRAND.navy}`,marginBottom:10}},
+          React.createElement('div',{style:{fontSize:10,fontWeight:700,color:BRAND.navy,textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:4}},'Why this was rejected'),
+          React.createElement('p',{style:{fontSize:13.5,color:'#3d3d3d',margin:0,lineHeight:1.6}},diag.rejectedReason)
+        ),
+        React.createElement('div',{style:{background:'#F0FDF8',borderRadius:8,padding:'12px 14px',borderLeft:`3px solid ${BRAND.green}`}},
+          React.createElement('div',{style:{fontSize:10,fontWeight:700,color:BRAND.green,textTransform:'uppercase',letterSpacing:'0.06em',marginBottom:4}},'Clinical rationale'),
+          React.createElement('p',{style:{fontSize:13.5,color:'#3d3d3d',margin:0,lineHeight:1.6}},diag.clinicalRationale)
+        )
+      ),
+
+      // Outreach
+      React.createElement(Card,{style:{marginBottom:16}},
+        React.createElement('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14}},
+          React.createElement(Lbl,{},'Prescriber Outreach — Auto-Generated'),
+          React.createElement('div',{style:{display:'flex',gap:8}},
+            React.createElement(Badge,{bg:'#FEF9C3',color:'#854D0E'},'High Priority'),
+            React.createElement(Badge,{bg:'#EFF6FF',color:'#1E40AF'},'Fax Ready')
+          )
+        ),
+        React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:14}},
+          React.createElement('div',{style:{background:'#F8F7F3',borderRadius:8,padding:'10px 14px'}},
+            React.createElement('div',{style:{fontSize:10,color:BRAND.muted,marginBottom:2}},'To'),
+            React.createElement('div',{style:{fontSize:14,fontWeight:600,color:BRAND.navy}},'Dr. James Harlow, MD'),
+            React.createElement('div',{style:{fontSize:12.5,color:BRAND.muted}},'Fax: (404) 555-0183')
+          ),
+          React.createElement('div',{style:{background:'#F8F7F3',borderRadius:8,padding:'10px 14px'}},
+            React.createElement('div',{style:{fontSize:10,color:BRAND.muted,marginBottom:2}},'Re: Patient'),
+            React.createElement('div',{style:{fontSize:14,fontWeight:600,color:BRAND.navy}},'Margaret Chen'),
+            React.createElement('div',{style:{fontSize:12.5,color:BRAND.muted}},'Ozempic 1mg PA Correction')
+          )
+        ),
+        React.createElement('div',{style:{background:'#FAFAF8',border:'1px solid #E2E0D8',borderRadius:8,padding:'14px 16px',maxHeight:220,overflowY:'auto'}},
+          React.createElement('div',{style:{fontSize:12,fontWeight:700,color:BRAND.navy,marginBottom:10}},outreach.subject),
+          React.createElement('div',{style:{fontSize:13,lineHeight:1.75,color:'#2d2d2d',whiteSpace:'pre-line'}},outreach.body)
+        ),
+        React.createElement('div',{style:{display:'flex',gap:10,marginTop:14}},
+          React.createElement('button',{style:{background:BRAND.navy,color:'#fff',border:'none',borderRadius:8,padding:'9px 20px',fontSize:13,fontWeight:600,fontFamily:'Georgia,serif',display:'flex',alignItems:'center',gap:6}},
+            React.createElement('i',{className:'ti ti-send',style:{fontSize:14}}),'Send Fax Now'
+          ),
+          React.createElement('button',{style:{background:'transparent',color:BRAND.navy,border:`1px solid ${BRAND.navy}`,borderRadius:8,padding:'9px 20px',fontSize:13,fontWeight:600,fontFamily:'Georgia,serif',display:'flex',alignItems:'center',gap:6}},
+            React.createElement('i',{className:'ti ti-edit',style:{fontSize:14}}),'Edit Message'
+          )
+        )
+      ),
+
+      // Outcome summary
+      React.createElement(Card,{style:{marginBottom:24}},
+        React.createElement(Lbl,{},'Outcome Summary'),
+        React.createElement('div',{style:{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12}},
+          ...[["Problem ID'd",'Yes','ti-search'],['Corrected Code',diag.correctedPrimary,'ti-check'],['Approval Probability',pct+'%','ti-chart-pie'],['Time Saved','~46 min','ti-clock-bolt']].map(([lbl,val,icon])=>
+            React.createElement('div',{key:lbl,style:{background:'#F0FDF4',borderRadius:10,padding:'14px 16px',textAlign:'center'}},
+              React.createElement('i',{className:`ti ${icon}`,style:{fontSize:20,color:BRAND.green,display:'block',marginBottom:6}}),
+              React.createElement('div',{style:{fontSize:16,fontWeight:700,color:BRAND.navy}},val),
+              React.createElement('div',{style:{fontSize:11,color:BRAND.muted,marginTop:2}},lbl)
+            )
+          )
+        )
+      ),
+
+      // Actions
+      React.createElement('div',{style:{display:'flex',gap:12}},
+        React.createElement('button',{onClick:reset,style:{background:'transparent',color:BRAND.navy,border:`1px solid ${BRAND.navy}`,borderRadius:8,padding:'10px 24px',fontSize:13,fontWeight:600,fontFamily:'Georgia,serif',display:'flex',alignItems:'center',gap:6}},
+          React.createElement('i',{className:'ti ti-refresh',style:{fontSize:14}}),'Analyze Another PA'
+        ),
+        React.createElement('button',{style:{background:BRAND.green,color:'#fff',border:'none',borderRadius:8,padding:'10px 24px',fontSize:13,fontWeight:600,fontFamily:'Georgia,serif',display:'flex',alignItems:'center',gap:6}},
+          React.createElement('i',{className:'ti ti-circle-check',style:{fontSize:14}}),'Submit Corrected PA'
+        )
+      )
+    )
+  );
+
+  return null;
+}
+
+ReactDOM.render(React.createElement(App), document.getElementById('root'));
+</script>
+</body>
+</html>
